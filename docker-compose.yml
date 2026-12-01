@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cp_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-controlplane}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cp_user} -d ${POSTGRES_DB:-controlplane}"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-cp_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-cp_mq_local}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  control-plane:
+    build:
+      context: .
+      target: runtime
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cp_user}:${POSTGRES_PASSWORD:-cp_local_dev}@postgres:5432/${POSTGRES_DB:-controlplane}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-cp_mq}:${RABBITMQ_PASS:-cp_mq_local}@rabbitmq:5672/
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${CONTROL_PLANE_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn control_plane.main:get_asgi_app --factory --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    entrypoint: ["python", "-m", "worker.main"]
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-cp_mq}:${RABBITMQ_PASS:-cp_mq_local}@rabbitmq:5672/
+      WORKER_FAIL_RATE: ${WORKER_FAIL_RATE:-0.0}
+      WORKER_MIN_DELAY_MS: ${WORKER_MIN_DELAY_MS:-400}
+      WORKER_MAX_DELAY_MS: ${WORKER_MAX_DELAY_MS:-1200}
+      WORKER_DUPLICATE_RATE: ${WORKER_DUPLICATE_RATE:-0.0}
+      WORKER_OUT_OF_ORDER_RATE: ${WORKER_OUT_OF_ORDER_RATE:-0.0}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  rmq_data:

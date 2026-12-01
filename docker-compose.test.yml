@@ -1,0 +1,48 @@
+services:
+  postgres-test:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: cp_test
+      POSTGRES_PASSWORD: cp_test_password
+      POSTGRES_DB: controlplane_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cp_test -d controlplane_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq-test:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: cp_mq_test
+      RABBITMQ_DEFAULT_PASS: cp_mq_test_password
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  test-runner:
+    build:
+      context: .
+      target: test
+    environment:
+      DATABASE_URL: postgresql+psycopg://cp_test:cp_test_password@postgres-test:5432/controlplane_test
+      RABBITMQ_URL: amqp://cp_mq_test:cp_mq_test_password@rabbitmq-test:5672/
+      PYTHONPATH: /app/src
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      rabbitmq-test:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        ruff check src tests
+        ruff format --check src tests
+        mypy src
+        bandit -r src -c pyproject.toml
+        alembic upgrade head
+        pytest -v
