@@ -7,8 +7,11 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+reports/
+.scannerwork/
 dist/
 build/
 *.egg-info/
 .env
 .DS_Store
+SIMPLE_SYSTEM_DIAGRAM.md

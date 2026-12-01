@@ -2,11 +2,13 @@ services:
   postgres-test:
     image: postgres:18-alpine
     environment:
-      POSTGRES_USER: cp_test
-      POSTGRES_PASSWORD: cp_test_password
-      POSTGRES_DB: controlplane_test
+      POSTGRES_USER: ${TEST_POSTGRES_USER:?TEST_POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?TEST_POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${TEST_POSTGRES_DB:?TEST_POSTGRES_DB must be set}
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cp_test -d controlplane_test"]
+      test: ["CMD-SHELL", "pg_isready -U ${TEST_POSTGRES_USER} -d ${TEST_POSTGRES_DB}"]
       interval: 2s
       timeout: 3s
       retries: 20
@@ -14,8 +16,10 @@ services:
   rabbitmq-test:
     image: rabbitmq:3.13-management-alpine
     environment:
-      RABBITMQ_DEFAULT_USER: cp_mq_test
-      RABBITMQ_DEFAULT_PASS: cp_mq_test_password
+      RABBITMQ_DEFAULT_USER: ${TEST_RABBITMQ_USER:?TEST_RABBITMQ_USER must be set}
+      RABBITMQ_DEFAULT_PASS: ${TEST_RABBITMQ_PASS:?TEST_RABBITMQ_PASS must be set}
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 3s
@@ -27,22 +31,31 @@ services:
       context: .
       target: test
     environment:
-      DATABASE_URL: postgresql+psycopg://cp_test:cp_test_password@postgres-test:5432/controlplane_test
-      RABBITMQ_URL: amqp://cp_mq_test:cp_mq_test_password@rabbitmq-test:5672/
+      DATABASE_URL: postgresql+psycopg://${TEST_POSTGRES_USER}:${TEST_POSTGRES_PASSWORD}@postgres-test:5432/${TEST_POSTGRES_DB}
+      RABBITMQ_URL: amqp://${TEST_RABBITMQ_USER}:${TEST_RABBITMQ_PASS}@rabbitmq-test:5672/
       PYTHONPATH: /app/src
+    volumes:
+      - ./reports:/app/reports
     depends_on:
       postgres-test:
         condition: service_healthy
       rabbitmq-test:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
     command:
       - sh
       - -c
       - |
         set -e
-        ruff check src tests
-        ruff format --check src tests
+        mkdir -p reports
+        ruff check src tests scripts
+        ruff check --output-format=json src tests scripts > reports/ruff.json
+        ruff format --check src tests scripts
         mypy src
         bandit -r src -c pyproject.toml
+        bandit -r src -c pyproject.toml -f json -o reports/bandit.json
         alembic upgrade head
-        pytest -v
+        pytest -v --cov=src --cov-report=xml:reports/coverage.xml --cov-report=term-missing
+        python -c "from pathlib import Path; p=Path('reports/coverage.xml'); p.write_text(p.read_text().replace('/app/src', 'src'))"
+        python scripts/quality_gate_checksum.py

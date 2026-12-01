@@ -2,15 +2,17 @@ services:
   postgres:
     image: postgres:18-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-cp_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cp_local_dev}
-      POSTGRES_DB: ${POSTGRES_DB:-controlplane}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cp_user} -d ${POSTGRES_DB:-controlplane}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -18,13 +20,15 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-cp_mq}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-cp_mq_local}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?RABBITMQ_USER must be set}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS must be set}
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     volumes:
       - rmq_data:/var/lib/rabbitmq
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
@@ -36,20 +40,27 @@ services:
       context: .
       target: runtime
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cp_user}:${POSTGRES_PASSWORD:-cp_local_dev}@postgres:5432/${POSTGRES_DB:-controlplane}
-      RABBITMQ_URL: amqp://${RABBITMQ_USER:-cp_mq}:${RABBITMQ_PASS:-cp_mq_local}@rabbitmq:5672/
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
-      - "${CONTROL_PLANE_PORT:-8000}:8000"
+      - "127.0.0.1:${CONTROL_PLANE_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
     command:
       - sh
       - -c
-      - alembic upgrade head && exec uvicorn control_plane.main:get_asgi_app --factory --host 0.0.0.0 --port 8000
+      - alembic upgrade head && exec uvicorn control_plane.main:get_asgi_app --factory --host 0.0.0.0 --port 8000 --no-server-header
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
       interval: 3s
@@ -62,17 +73,25 @@ services:
       target: runtime
     entrypoint: ["python", "-m", "worker.main"]
     environment:
-      RABBITMQ_URL: amqp://${RABBITMQ_USER:-cp_mq}:${RABBITMQ_PASS:-cp_mq_local}@rabbitmq:5672/
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/
       WORKER_FAIL_RATE: ${WORKER_FAIL_RATE:-0.0}
       WORKER_MIN_DELAY_MS: ${WORKER_MIN_DELAY_MS:-400}
       WORKER_MAX_DELAY_MS: ${WORKER_MAX_DELAY_MS:-1200}
       WORKER_DUPLICATE_RATE: ${WORKER_DUPLICATE_RATE:-0.0}
       WORKER_OUT_OF_ORDER_RATE: ${WORKER_OUT_OF_ORDER_RATE:-0.0}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
     depends_on:
       rabbitmq:
         condition: service_healthy
       control-plane:
         condition: service_healthy
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
 volumes:

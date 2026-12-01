@@ -16,25 +16,30 @@ COPY pyproject.toml uv.lock README.md ./
 
 FROM base AS runtime
 
-RUN uv sync --frozen --no-install-project --no-dev
+RUN groupadd --system appuser \
+    && useradd --system --gid appuser --home-dir /app --shell /sbin/nologin appuser \
+    && uv sync --frozen --no-install-project --no-dev
 
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY src ./src
 
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev && chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 
-CMD ["uvicorn", "control_plane.main:get_asgi_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "control_plane.main:get_asgi_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
 
 FROM base AS test
 
 RUN uv sync --frozen --no-install-project
 
-COPY alembic.ini ./
+COPY alembic.ini sonar-project.properties ./
 COPY alembic ./alembic
 COPY src ./src
+COPY scripts ./scripts
 COPY tests ./tests
 
 RUN uv sync --frozen
