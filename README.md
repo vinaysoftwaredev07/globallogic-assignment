@@ -109,62 +109,79 @@ Every HTTP response (success and error) returns:
 }
 ```
 
+### Authentication, Authorization & Rate Limiting
+- **Authentication (`401 unauthorized`)**: All `/api/v1/*` routes require either `Authorization: Bearer <API_ACCESS_TOKEN>` (or `<API_READONLY_TOKEN>`) or `X-Client-Secret: <API_CLIENT_SECRET>` configured via `.env`.
+- **Authorization (`403 forbidden`)**: `API_ACCESS_TOKEN` and `API_CLIENT_SECRET` grant `tenants:read`, `tenants:write`, and `tasks:read` scopes; `API_READONLY_TOKEN` grants `tenants:read` and `tasks:read` only. Set `AUTH_PROTECT_PROBES=true` to require auth on `/healthz` and `/readyz` as well.
+- **Per-Route Rate Limiting (`429 rate_limit_exceeded`)**: Token-bucket limits are enforced per caller and route template (`RATE_LIMIT_WRITE_REQUESTS=30`, `RATE_LIMIT_READ_REQUESTS=120`, `RATE_LIMIT_PROBE_REQUESTS=300` per `RATE_LIMIT_WINDOW_SECONDS=60`), returning `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After`.
+
 ### Endpoints
 
-| Method | Path | Success Status | Description |
-|---|---|---|---|
-| `POST` | `/api/v1/tenants` | `201 Created` | Create tenant (`provisioning`, v1) & `deploy` task (`accepted`). Supports optional `Idempotency-Key` header. |
-| `GET` | `/api/v1/tenants` | `200 OK` | List tenants (`?status=&slug=&limit=20&offset=0`). |
-| `GET` | `/api/v1/tenants/{id}` | `200 OK` | Get tenant detail. |
-| `PATCH` | `/api/v1/tenants/{id}` | `202 Accepted` | Partial update (`{ "version": N, "name"?: "..." }`) from `active` -> `updating` & `update` task. |
-| `DELETE` | `/api/v1/tenants/{id}` | `202 Accepted` | Delete tenant from `active` or `failed` -> `destroying` & `destroy` task. |
-| `GET` | `/api/v1/tasks` | `200 OK` | Read-only task list (`?tenant_id=&type=&status=&limit=20&offset=0`). |
-| `GET` | `/api/v1/tasks/{id}` | `200 OK` | Read-only task detail. |
-| `GET` | `/healthz` | `200 OK` | Process liveness probe. |
-| `GET` | `/readyz` | `200 OK` / `503` | Database + RabbitMQ readiness probe. |
+| Method | Path | Scope | Success Status | Description |
+|---|---|---|---|---|
+| `POST` | `/api/v1/tenants` | `tenants:write` | `201 Created` | Create tenant (`provisioning`, v1) & `deploy` task (`accepted`). Supports optional `Idempotency-Key` header. |
+| `GET` | `/api/v1/tenants` | `tenants:read` | `200 OK` | List tenants (`?status=&slug=&limit=20&offset=0`). |
+| `GET` | `/api/v1/tenants/{id}` | `tenants:read` | `200 OK` | Get tenant detail. |
+| `PATCH` | `/api/v1/tenants/{id}` | `tenants:write` | `202 Accepted` | Partial update (`{ "version": N, "name"?: "..." }`) from `active` -> `updating` & `update` task. |
+| `DELETE` | `/api/v1/tenants/{id}` | `tenants:write` | `202 Accepted` | Delete tenant from `active` or `failed` -> `destroying` & `destroy` task. |
+| `GET` | `/api/v1/tasks` | `tasks:read` | `200 OK` | Read-only task list (`?tenant_id=&type=&status=&limit=20&offset=0`). |
+| `GET` | `/api/v1/tasks/{id}` | `tasks:read` | `200 OK` | Read-only task detail. |
+| `GET` | `/healthz` | Probe | `200 OK` | Process liveness probe. |
+| `GET` | `/readyz` | Probe | `200 OK` / `503` | Database + RabbitMQ readiness probe. |
 
 ### Error Codes
 
 | `error.code` | HTTP Status | When Returned |
 |---|---|---|
+| `unauthorized` | `401` | Missing or invalid `Authorization: Bearer` token or `X-Client-Secret`. |
+| `forbidden` | `403` | Authenticated credential lacks the route's required scope. |
 | `tenant_not_found` | `404` | Tenant UUID does not exist. |
 | `task_not_found` | `404` | Task UUID does not exist. |
 | `tenant_already_exists` | `409` | `slug` already exists (including on `destroyed` tenants). |
 | `tenant_version_conflict` | `409` | `PATCH` `version` does not match current tenant `version`. |
 | `tenant_update_not_allowed` | `409` | `PATCH` when not `active`, or `DELETE` when not `active`/`failed`. |
+| `payload_too_large` | `413` | Request body exceeds `MAX_REQUEST_BODY_BYTES`. |
 | `idempotency_key_conflict` | `422` | Same `Idempotency-Key` reused with a different request payload. |
 | `validation_error` | `422` | Invalid slug regex, blank name, extra immutable fields, malformed UUID. |
+| `rate_limit_exceeded` | `429` | Per-route token bucket exhausted (see `Retry-After` header). |
 | `internal_error` | `500` | Unexpected server error (no stack trace leaked). |
 
 ---
 
 ## API Usage Examples
 
+Load your generated `.env` credentials (`set -a && . ./.env && set +a`) before running:
+
 ```bash
 # 1. Create a tenant (starts provisioning -> worker moves it to active)
 curl -sS -X POST http://localhost:8000/api/v1/tenants \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: demo-acme-001" \
   -d '{"slug": "acme-prod", "name": "Acme Production"}' | jq .
 
-# 2. Observe tenant reach status="active", version=2
-curl -sS http://localhost:8000/api/v1/tenants/<TENANT_ID> | jq .
+# 2. Observe tenant reach status="active", version=2 (or authenticate with X-Client-Secret)
+curl -sS http://localhost:8000/api/v1/tenants/<TENANT_ID> \
+  -H "X-Client-Secret: $API_CLIENT_SECRET" | jq .
 
 # 3. List tasks for this tenant
-curl -sS "http://localhost:8000/api/v1/tasks?tenant_id=<TENANT_ID>" | jq .
+curl -sS "http://localhost:8000/api/v1/tasks?tenant_id=<TENANT_ID>" \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" | jq .
 
 # 4. Update tenant (optimistic locking with version=2 -> version=3, then worker -> active v4)
 curl -sS -X PATCH http://localhost:8000/api/v1/tenants/<TENANT_ID> \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name": "Acme Corp", "version": 2}' | jq .
 
 # 5. Stale version returns 409 tenant_version_conflict
 curl -sS -X PATCH http://localhost:8000/api/v1/tenants/<TENANT_ID> \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name": "Stale", "version": 2}' | jq .
 
 # 6. Delete tenant (active -> destroying v5 -> destroyed v6)
-curl -sS -X DELETE http://localhost:8000/api/v1/tenants/<TENANT_ID> | jq .
+curl -sS -X DELETE http://localhost:8000/api/v1/tenants/<TENANT_ID> \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" | jq .
 ```
 
 ---

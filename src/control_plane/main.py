@@ -9,11 +9,13 @@ from typing import Any
 
 from fastapi import FastAPI, status
 
+from control_plane.api.auth import EnvCredentialVerifier
 from control_plane.api.errors import build_error_payload, register_exception_handlers
 from control_plane.api.routes import router
 from control_plane.api.schemas import ErrorDetail
 from control_plane.config import Settings
 from control_plane.db.session import create_engine_and_sessionmaker
+from control_plane.domain.rate_limit import TokenBucketRateLimiter
 from control_plane.domain.security import sanitize_request_id
 from control_plane.messaging.outbox_relay import OutboxRelay
 from control_plane.messaging.progress_consumer import ProgressConsumer
@@ -34,8 +36,19 @@ _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"referrer-policy", b"no-referrer"),
     (b"cache-control", b"no-store"),
     (b"permissions-policy", b"geolocation=(), microphone=(), camera=()"),
-    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
 )
+_API_CSP = b"default-src 'none'; frame-ancestors 'none'"
+_DOCS_CSP = (
+    b"default-src 'self'; "
+    b"script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; "
+    b"worker-src 'self' blob:; "
+    b"style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com 'unsafe-inline'; "
+    b"font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
+    b"img-src 'self' data: https://fastapi.tiangolo.com; "
+    b"connect-src 'self' https://cdn.jsdelivr.net; "
+    b"frame-ancestors 'none'"
+)
+_DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
 
 
 class _BodyLimitExceededError(Exception):
@@ -62,7 +75,8 @@ class RequestContextMiddleware:
         headers: list[tuple[bytes, bytes]] = list(scope.get("headers", []))
         raw_req_id = _extract_header(headers, b"x-request-id")
         req_id = sanitize_request_id(raw_req_id)
-        scope.setdefault("state", {})["request_id"] = req_id
+        state: dict[str, Any] = scope.setdefault("state", {})
+        state["request_id"] = req_id
         req_id_bytes = req_id.encode("ascii")
 
         content_length_raw = _extract_header(headers, b"content-length")
@@ -101,6 +115,9 @@ class RequestContextMiddleware:
                     raise _BodyLimitExceededError()
             return message
 
+        path = str(scope.get("path", ""))
+        csp_header = _DOCS_CSP if path in _DOCS_PATHS else _API_CSP
+
         async def secured_send(message: MutableMapping[str, Any]) -> None:
             nonlocal response_started
             if message["type"] == "http.response.start":
@@ -109,9 +126,16 @@ class RequestContextMiddleware:
                 existing_names = {name.lower() for name, _ in resp_headers}
                 if b"x-request-id" not in existing_names:
                     resp_headers.append((b"x-request-id", req_id_bytes))
+                rl_headers: dict[str, str] = state.get("rate_limit_headers", {})
+                for rl_name, rl_value in rl_headers.items():
+                    encoded_name = rl_name.lower().encode("ascii")
+                    if encoded_name not in existing_names:
+                        resp_headers.append((encoded_name, rl_value.encode("ascii")))
                 for sec_name, sec_value in _SECURITY_HEADERS:
                     if sec_name not in existing_names:
                         resp_headers.append((sec_name, sec_value))
+                if b"content-security-policy" not in existing_names:
+                    resp_headers.append((b"content-security-policy", csp_header))
                 message["headers"] = resp_headers
             await send(message)
 
@@ -155,6 +179,7 @@ async def _send_payload_error(
         (b"content-length", str(len(body_bytes)).encode("ascii")),
         (b"x-request-id", request_id.encode("ascii")),
         *_SECURITY_HEADERS,
+        (b"content-security-policy", _API_CSP),
     ]
     await send({"type": "http.response.start", "status": status_code, "headers": resp_headers})
     await send({"type": "http.response.body", "body": body_bytes, "more_body": False})
@@ -200,6 +225,12 @@ def create_app(
         session_factory=session_factory,
         outbox_relay=outbox_relay,
     )
+    credential_verifier = EnvCredentialVerifier(
+        access_token=cfg.api_access_token,
+        readonly_token=cfg.api_readonly_token,
+        client_secret=cfg.api_client_secret,
+    )
+    rate_limiter = TokenBucketRateLimiter(max_buckets=cfg.rate_limit_max_buckets)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -231,6 +262,8 @@ def create_app(
     app.state.outbox_relay = outbox_relay
     app.state.progress_consumer = progress_consumer
     app.state.tenant_service = tenant_service
+    app.state.credential_verifier = credential_verifier
+    app.state.rate_limiter = rate_limiter
 
     app.add_middleware(
         RequestContextMiddleware,

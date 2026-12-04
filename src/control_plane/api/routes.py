@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from control_plane.api.auth import Scope
+from control_plane.api.dependencies import require_access
 from control_plane.api.errors import InvalidHeaderValueError
 from control_plane.api.schemas import (
     ApiResponse,
@@ -40,7 +42,11 @@ def get_request_id(request: Request) -> str:
     return str(getattr(request.state, "request_id", uuid.uuid4()))
 
 
-@router.get("/healthz", response_model=ApiResponse[dict[str, str]])
+@router.get(
+    "/healthz",
+    response_model=ApiResponse[dict[str, str]],
+    dependencies=[Depends(require_access(None, tier="probe", is_probe=True))],
+)
 async def healthz(request: Request) -> ApiResponse[dict[str, str]]:
     return ApiResponse(
         status=True,
@@ -65,7 +71,11 @@ async def _check_database_ready(
     return True
 
 
-@router.get("/readyz", response_model=ApiResponse[dict[str, str]])
+@router.get(
+    "/readyz",
+    response_model=ApiResponse[dict[str, str]],
+    dependencies=[Depends(require_access(None, tier="probe", is_probe=True))],
+)
 async def readyz(request: Request, response: Response) -> ApiResponse[dict[str, str]]:
     settings: Settings = request.app.state.settings
     session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
@@ -100,6 +110,7 @@ async def readyz(request: Request, response: Response) -> ApiResponse[dict[str, 
     "/api/v1/tenants",
     status_code=status.HTTP_201_CREATED,
     response_model=ApiResponse[TenantMutationData],
+    dependencies=[Depends(require_access(Scope.TENANTS_WRITE, tier="write"))],
 )
 async def create_tenant(
     payload: TenantCreateRequest,
@@ -133,6 +144,7 @@ async def create_tenant(
 @router.get(
     "/api/v1/tenants",
     response_model=ApiResponse[PaginatedData[TenantResponse]],
+    dependencies=[Depends(require_access(Scope.TENANTS_READ, tier="read"))],
 )
 async def list_tenants(
     request: Request,
@@ -159,6 +171,7 @@ async def list_tenants(
 @router.get(
     "/api/v1/tenants/{tenant_id}",
     response_model=ApiResponse[TenantData],
+    dependencies=[Depends(require_access(Scope.TENANTS_READ, tier="read"))],
 )
 async def get_tenant(
     tenant_id: uuid.UUID,
@@ -182,6 +195,7 @@ async def get_tenant(
     "/api/v1/tenants/{tenant_id}",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=ApiResponse[TenantMutationData],
+    dependencies=[Depends(require_access(Scope.TENANTS_WRITE, tier="write"))],
 )
 async def update_tenant(
     tenant_id: uuid.UUID,
@@ -206,6 +220,7 @@ async def update_tenant(
     "/api/v1/tenants/{tenant_id}",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=ApiResponse[TenantMutationData],
+    dependencies=[Depends(require_access(Scope.TENANTS_WRITE, tier="write"))],
 )
 async def delete_tenant(
     tenant_id: uuid.UUID,
@@ -228,6 +243,7 @@ async def delete_tenant(
 @router.get(
     "/api/v1/tasks",
     response_model=ApiResponse[PaginatedData[TaskResponse]],
+    dependencies=[Depends(require_access(Scope.TASKS_READ, tier="read"))],
 )
 async def list_tasks(
     request: Request,
@@ -259,6 +275,7 @@ async def list_tasks(
 @router.get(
     "/api/v1/tasks/{task_id}",
     response_model=ApiResponse[TaskData],
+    dependencies=[Depends(require_access(Scope.TASKS_READ, tier="read"))],
 )
 async def get_task(
     task_id: uuid.UUID,

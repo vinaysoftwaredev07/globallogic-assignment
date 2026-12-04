@@ -42,6 +42,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:?API_ACCESS_TOKEN must be set}
+      API_READONLY_TOKEN: ${API_READONLY_TOKEN}
+      API_CLIENT_SECRET: ${API_CLIENT_SECRET:?API_CLIENT_SECRET must be set}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:${CONTROL_PLANE_PORT:-8000}:8000"

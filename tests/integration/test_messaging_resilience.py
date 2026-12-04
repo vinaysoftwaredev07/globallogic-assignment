@@ -89,7 +89,10 @@ async def test_consumer_idempotency_order_tolerance_and_poison_dlq(
     app = create_app(clean_env, start_background_workers=True)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        auth_headers = {"Authorization": f"Bearer {clean_env.api_access_token}"}
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=auth_headers
+        ) as client:
             create_resp = await client.post(
                 "/api/v1/tenants",
                 json={"slug": "msg-resilience", "name": "Resilience"},

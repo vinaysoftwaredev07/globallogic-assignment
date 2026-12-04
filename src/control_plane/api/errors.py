@@ -31,11 +31,31 @@ class AppError(Exception):
         *,
         field: str | None = None,
         details: list[ErrorDetail] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.field = field
         self.details = details or [ErrorDetail(code=self.error_code, field=field, message=message)]
+        self.headers = headers or {}
+
+
+class UnauthorizedError(AppError):
+    status_code = status.HTTP_401_UNAUTHORIZED
+    error_code = "unauthorized"
+
+    def __init__(self, message: str = "Authentication required") -> None:
+        super().__init__(message, headers={"WWW-Authenticate": "Bearer"})
+
+
+class ForbiddenError(AppError):
+    status_code = status.HTTP_403_FORBIDDEN
+    error_code = "forbidden"
+
+
+class RateLimitExceededError(AppError):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    error_code = "rate_limit_exceeded"
 
 
 class TenantNotFoundError(AppError):
@@ -106,6 +126,7 @@ def _error_json_response(
     code: str,
     message: str,
     errors: list[ErrorDetail],
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     content = build_error_payload(
         request_id=_get_request_id(request),
@@ -113,7 +134,7 @@ def _error_json_response(
         message=message,
         errors=errors,
     )
-    return JSONResponse(status_code=status_code, content=content)
+    return JSONResponse(status_code=status_code, content=content, headers=headers)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -127,6 +148,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             code=exc.error_code,
             message=exc.message,
             errors=exc.details,
+            headers=exc.headers or None,
         )
 
     @app.exception_handler(RequestValidationError)

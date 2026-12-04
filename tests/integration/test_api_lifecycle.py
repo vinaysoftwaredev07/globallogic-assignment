@@ -65,7 +65,10 @@ async def test_full_end_to_end_lifecycle_with_worker(clean_env: Settings) -> Non
         worker_task = asyncio.create_task(run_worker(worker_cfg))
         try:
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            auth_headers = {"Authorization": f"Bearer {clean_env.api_access_token}"}
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test", headers=auth_headers
+            ) as client:
                 # 1. Create tenant -> provisioning (v1), deploy task accepted
                 create_resp = await client.post(
                     "/api/v1/tenants",
@@ -161,7 +164,10 @@ async def test_failed_deploy_and_delete_from_failed(clean_env: Settings) -> None
         worker_task = asyncio.create_task(run_worker(worker_cfg))
         try:
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            auth_headers = {"Authorization": f"Bearer {clean_env.api_access_token}"}
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test", headers=auth_headers
+            ) as client:
                 create_resp = await client.post(
                     "/api/v1/tenants",
                     json={"slug": "failing-org", "name": "Failing Org"},
@@ -278,6 +284,12 @@ async def test_security_headers_and_body_limits(
     assert hz.headers["X-Frame-Options"] == "DENY"
     assert hz.headers["Cache-Control"] == "no-store"
     assert hz.headers["Referrer-Policy"] == "no-referrer"
+    assert hz.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'"
+
+    docs = await client.get("/docs")
+    assert docs.status_code == 200
+    assert "https://cdn.jsdelivr.net" in docs.headers["Content-Security-Policy"]
+    assert "https://fastapi.tiangolo.com" in docs.headers["Content-Security-Policy"]
 
     hz_unsafe = await client.get("/healthz", headers={"X-Request-Id": "bad header value!"})
     assert hz_unsafe.status_code == 200

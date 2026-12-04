@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from collections.abc import AsyncIterator
 
 import aio_pika
@@ -22,6 +23,9 @@ def get_test_settings() -> Settings:
     return Settings(
         DATABASE_URL=os.environ["DATABASE_URL"],
         RABBITMQ_URL=os.environ["RABBITMQ_URL"],
+        API_ACCESS_TOKEN=os.environ.get("API_ACCESS_TOKEN") or secrets.token_urlsafe(24),
+        API_READONLY_TOKEN=os.environ.get("API_READONLY_TOKEN") or secrets.token_urlsafe(24),
+        API_CLIENT_SECRET=os.environ.get("API_CLIENT_SECRET") or secrets.token_urlsafe(24),
         LOG_LEVEL="WARNING",
         OUTBOX_POLL_INTERVAL_SECONDS=0.1,
     )
@@ -46,7 +50,6 @@ async def reset_state(settings: Settings) -> None:
         await tasks_q.purge()
         await progress_q.purge()
         await dlq_q.purge()
-        # Verify queue names referenced cleanly
         assert tasks_q.name == OUTBOUND_TASKS_QUEUE
         assert progress_q.name == INBOUND_PROGRESS_QUEUE
         assert dlq_q.name == INBOUND_PROGRESS_DLQ
@@ -64,6 +67,10 @@ async def api_client(clean_env: Settings) -> AsyncIterator[tuple[httpx.AsyncClie
     app = create_app(clean_env, start_background_workers=False)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {clean_env.api_access_token}"},
+        ) as client:
             client.app_instance = app  # type: ignore[attr-defined]
             yield client, clean_env

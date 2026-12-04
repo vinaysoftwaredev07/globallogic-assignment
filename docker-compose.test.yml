@@ -33,6 +33,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${TEST_POSTGRES_USER}:${TEST_POSTGRES_PASSWORD}@postgres-test:5432/${TEST_POSTGRES_DB}
       RABBITMQ_URL: amqp://${TEST_RABBITMQ_USER}:${TEST_RABBITMQ_PASS}@rabbitmq-test:5672/
+      API_ACCESS_TOKEN: ${TEST_API_ACCESS_TOKEN:?TEST_API_ACCESS_TOKEN must be set}
+      API_READONLY_TOKEN: ${TEST_API_READONLY_TOKEN:?TEST_API_READONLY_TOKEN must be set}
+      API_CLIENT_SECRET: ${TEST_API_CLIENT_SECRET:?TEST_API_CLIENT_SECRET must be set}
       PYTHONPATH: /app/src
     volumes:
       - ./reports:/app/reports

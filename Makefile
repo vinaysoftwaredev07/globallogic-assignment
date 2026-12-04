@@ -9,10 +9,7 @@ export CONTROL_PLANE_PORT
 export SONARQUBE_PORT
 
 define ensure_env
-	@if [ ! -f .env ]; then \
-		python3 -c 'import pathlib, secrets; p = pathlib.Path(".env"); p.write_text(f"POSTGRES_USER=cp_user\nPOSTGRES_PASSWORD={secrets.token_hex(16)}\nPOSTGRES_DB=controlplane\nRABBITMQ_USER=cp_mq\nRABBITMQ_PASS={secrets.token_hex(16)}\nSONAR_ADMIN_PASSWORD=Cp!{secrets.token_hex(12)}A9\n", encoding="utf-8"); p.chmod(0o600)'; \
-		echo "Generated local .env with random credentials (chmod 600)"; \
-	fi
+	@python3 -c 'import pathlib, secrets; p = pathlib.Path(".env"); existing = p.read_text(encoding="utf-8") if p.exists() else ""; lines = [ln for ln in existing.splitlines() if ln.strip()]; present = {ln.split("=", 1)[0].strip() for ln in lines if "=" in ln}; defaults = [("POSTGRES_USER", "cp_user"), ("POSTGRES_PASSWORD", secrets.token_hex(16)), ("POSTGRES_DB", "controlplane"), ("RABBITMQ_USER", "cp_mq"), ("RABBITMQ_PASS", secrets.token_hex(16)), ("API_ACCESS_TOKEN", secrets.token_urlsafe(32)), ("API_READONLY_TOKEN", secrets.token_urlsafe(32)), ("API_CLIENT_SECRET", secrets.token_urlsafe(32)), ("SONAR_ADMIN_PASSWORD", f"Cp!{secrets.token_hex(12)}A9")]; added = [f"{k}={v}" for k, v in defaults if k not in present]; (p.write_text("\n".join(lines + added) + "\n", encoding="utf-8"), p.chmod(0o600), print("Updated local .env with random credentials (chmod 600)")) if added else None'
 endef
 
 up:
@@ -46,6 +43,9 @@ test:
 	export TEST_POSTGRES_DB="controlplane_test"; \
 	export TEST_RABBITMQ_USER="cp_mq_test"; \
 	export TEST_RABBITMQ_PASS="$$(python3 -c 'import secrets; print(secrets.token_hex(16))')"; \
+	export TEST_API_ACCESS_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"; \
+	export TEST_API_READONLY_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"; \
+	export TEST_API_CLIENT_SECRET="$$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"; \
 	$(TEST_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 || true; \
 	$(TEST_COMPOSE) up --build --abort-on-container-exit --exit-code-from test-runner || status=$$?; \
 	$(TEST_COMPOSE) down -v --remove-orphans; \
